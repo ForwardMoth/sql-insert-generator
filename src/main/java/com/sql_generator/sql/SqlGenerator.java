@@ -1,5 +1,6 @@
 package com.sql_generator.sql;
 
+import com.sql_generator.config.ConfigReader;
 import com.sql_generator.excel.ExcelData;
 
 import java.io.IOException;
@@ -22,12 +23,17 @@ public class SqlGenerator {
     private static final String NULL_VALUE = "NULL";
     private static final String COMMA_SEPARATOR = ", ";
     private static final String VALUE_SEPARATOR = ",\n";
-    private static final String SQL_INSERT_TEMPLATE = "INSERT INTO %s (%s) VALUES\n%s;";
+    private static final String SQL_INSERT_TEMPLATE = "INSERT INTO %s (%s) VALUES\n%s\n%s;";
     private static final String VALUE_ROW_TEMPLATE = "(%s)";
-    private static final String UUID_PLACEHOLDER = "--uuid_%d";
+    private static final String CONFLICT_FIELD_PLACEHOLDER = "--conflict_field_%d";
+
+    private static final String ON_CONFLICT_TEMPLATE = "ON CONFLICT(%s) DO UPDATE SET\n    actual = true,\n    updated = NOW()%s";
+    private static final String FIELD_UPDATE_TEMPLATE = ",\n    %s = excluded.%s";
 
     private final String tableName;
+    private final String conflictField;
     private final List<String> generatedUuids = new ArrayList<>();
+    private final List<String> conflictFieldValues = new ArrayList<>();
 
     /**
      * Constructs a SqlGenerator for the specified table.
@@ -36,6 +42,7 @@ public class SqlGenerator {
      */
     public SqlGenerator(String tableName) {
         this.tableName = tableName.replaceAll(".xlsx", "");
+        this.conflictField = ConfigReader.getConflictField();
     }
 
     /**
@@ -46,20 +53,60 @@ public class SqlGenerator {
      */
     public String generateSingleInsertStatement(ExcelData excelData) {
         generatedUuids.clear();
+        conflictFieldValues.clear();
 
         List<String> columnsWithUuid = new ArrayList<>();
         columnsWithUuid.add(UUID_COLUMN);
         columnsWithUuid.addAll(excelData.columns());
 
         List<String> valueRows = new ArrayList<>();
+        int conflictFieldIndex = getConflictFieldIndex(excelData.columns());
+
         for (List<String> row : excelData.rows()) {
-            valueRows.add(createValueRow(row));
+            valueRows.add(createValueRow(row, conflictFieldIndex));
         }
 
         String columns = String.join(COMMA_SEPARATOR, columnsWithUuid);
         String values = String.join(VALUE_SEPARATOR, valueRows);
+        String onConflictClause = generateOnConflictClause(excelData.columns());
 
-        return String.format(SQL_INSERT_TEMPLATE, tableName, columns, values);
+        return String.format(SQL_INSERT_TEMPLATE, tableName, columns, values, onConflictClause);
+    }
+
+    /**
+     * Finds the index of the conflict field in the column list.
+     *
+     * @param columns list of column names
+     * @return index of conflict field, or -1 if not found
+     */
+    private int getConflictFieldIndex(List<String> columns) {
+        for (int i = 0; i < columns.size(); i++) {
+            if (columns.get(i).equals(conflictField)) {
+                return i;
+            }
+        }
+        throw new RuntimeException(
+                String.format("Conflict field '%s' not found in Excel columns. Available columns: %s",
+                        conflictField, String.join(", ", columns))
+        );
+    }
+
+    /**
+     * Generates the ON CONFLICT clause for the INSERT statement.
+     *
+     * @param columns list of column names (excluding uuid)
+     * @return the ON CONFLICT clause
+     */
+    private String generateOnConflictClause(List<String> columns) {
+        StringBuilder fieldUpdates = new StringBuilder();
+
+        for (String column : columns) {
+            if (!column.equals(conflictField)) {
+                fieldUpdates.append(String.format(FIELD_UPDATE_TEMPLATE, column, column));
+            }
+        }
+
+        return String.format(ON_CONFLICT_TEMPLATE, conflictField, fieldUpdates.toString());
     }
 
     /**
@@ -68,38 +115,49 @@ public class SqlGenerator {
      * @return the generated SQL UPDATE statement for rollback
      */
     public String generateRollbackScript() {
-        if (generatedUuids.isEmpty()) {
+        if (conflictFieldValues.isEmpty()) {
             return "-- No records to rollback";
         }
 
         StringBuilder rollback = new StringBuilder();
         rollback.append("UPDATE ").append(tableName).append("\n");
         rollback.append("SET actual = false, updated = NOW()\n");
-        rollback.append("WHERE uuid IN (\n");
+        rollback.append("WHERE ").append(conflictField).append(" IN (\n");
 
-        List<String> uuidConditions = new ArrayList<>();
-        for (int i = 0; i < generatedUuids.size(); i++) {
-            uuidConditions.add(String.format(UUID_PLACEHOLDER, i));
+        List<String> conflictConditions = new ArrayList<>();
+        for (int i = 0; i < conflictFieldValues.size(); i++) {
+            conflictConditions.add(String.format(CONFLICT_FIELD_PLACEHOLDER, i));
         }
 
-        rollback.append(String.join(",\n", uuidConditions));
+        rollback.append(String.join(",\n", conflictConditions));
         rollback.append("\n);");
 
-        // Replace placeholders with actual UUIDs
+        // Replace placeholders with actual conflict field values
         String result = rollback.toString();
-        for (int i = 0; i < generatedUuids.size(); i++) {
+        for (int i = 0; i < conflictFieldValues.size(); i++) {
+            String value = conflictFieldValues.get(i);
+            String formattedValue = escapeValue(value);
             result = result.replace(
-                    String.format(UUID_PLACEHOLDER, i),
-                    "    '" + generatedUuids.get(i) + "'"
+                    String.format(CONFLICT_FIELD_PLACEHOLDER, i),
+                    "    " + formattedValue
             );
         }
 
         return result;
     }
 
-    private String createValueRow(List<String> row) {
+    private String createValueRow(List<String> row, int conflictFieldIndex) {
         String uuid = UUID.randomUUID().toString();
         generatedUuids.add(uuid);
+
+        if (conflictFieldIndex >= 0 && conflictFieldIndex < row.size()) {
+            conflictFieldValues.add(row.get(conflictFieldIndex));
+        } else {
+            throw new RuntimeException(
+                    String.format("Conflict field index %d is out of bounds for row with %d columns",
+                            conflictFieldIndex, row.size())
+            );
+        }
 
         List<String> values = new ArrayList<>();
         values.add(escapeValue(uuid));
@@ -118,7 +176,12 @@ public class SqlGenerator {
         if ("true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)) {
             return value.toLowerCase();
         }
-        return String.format("'%s'", value.replace("'", "''"));
+        try {
+            Double.parseDouble(value);
+            return value;
+        } catch (NumberFormatException e) {
+            return String.format("'%s'", value.replace("'", "''"));
+        }
     }
 
     /**

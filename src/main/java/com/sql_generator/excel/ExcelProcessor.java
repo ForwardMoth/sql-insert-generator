@@ -93,27 +93,35 @@ public class ExcelProcessor {
             return EMPTY_STRING;
         }
 
+        String value;
         switch (cell.getCellType()) {
             case STRING:
-                return cell.getStringCellValue();
+                value = cell.getStringCellValue();
+                value = value.trim();
+                break;
             case NUMERIC:
                 if (DateUtil.isCellDateFormatted(cell)) {
-                    return cell.getDateCellValue().toString();
+                    value = cell.getDateCellValue().toString();
                 } else {
-                    double value = cell.getNumericCellValue();
-                    if (value == Math.floor(value)) {
-                        return String.valueOf((long) value);
+                    double numericValue = cell.getNumericCellValue();
+                    if (numericValue == Math.floor(numericValue)) {
+                        value = String.valueOf((long) numericValue);
                     } else {
-                        return String.valueOf(value);
+                        value = String.valueOf(numericValue);
                     }
                 }
+                break;
             case BOOLEAN:
-                return String.valueOf(cell.getBooleanCellValue());
+                value = String.valueOf(cell.getBooleanCellValue());
+                break;
             case FORMULA:
-                return cell.getCellFormula();
+                value = cell.getCellFormula();
+                break;
             default:
-                return EMPTY_STRING;
+                value = EMPTY_STRING;
         }
+
+        return value;
     }
 
 }

@@ -1,19 +1,21 @@
 # SQL Generator from Excel
 
-A Java application that converts Excel files into SQL INSERT statements with corresponding rollback scripts.
+A Java application that converts Excel files into SQL INSERT statements with UPSERT support and corresponding rollback scripts.
 
 ## 📋 Overview
 
 This tool automatically generates:
-- **Migration files** - SQL INSERT statements for bulk data insertion
-- **Rollback files** - SQL UPDATE statements to mark inserted records as inactive
+- **Migration files** - SQL INSERT statements with ON CONFLICT handling for bulk data upsert
+- **Rollback files** - SQL UPDATE statements to mark inserted/updated records as inactive using configurable conflict fields
 
 ## 🚀 Features
 
 - 📊 Reads data from Excel (.xlsx) files
-- 🗃️ Generates optimized SQL INSERT statements
-- 🔄 Creates rollback scripts with UUID-based tracking
+- 🗃️ Generates optimized SQL INSERT statements with ON CONFLICT support
+- 🔄 Creates rollback scripts using configurable conflict fields
 - 🎯 Automatic UUID generation for each record
+- ✨ Intelligent data type detection (numbers without quotes, strings with quotes)
+- 🔧 Configurable conflict resolution for both migration and rollback
 - 📁 Organized file structure for migrations
 - ⚙️ Environment-based configuration
 
@@ -47,6 +49,7 @@ src/main/resources/
    Create `src/main/resources/.env` file:
    ```env
    EXCEL_FILE_NAME=your_table_name.xlsx
+   CONFLICT_FIELD=unique_field_name  # Optional, defaults to 'id'
    ```
 
 3. **Add Excel files**
@@ -76,18 +79,24 @@ The application generates two SQL files in `src/main/resources/migrations/`:
 
 **Migration File** (`migration_[table_name].sql`):
 ```sql
-INSERT INTO table_name (uuid, column1, column2, column3) VALUES
-('uuid-1', 'value1', 'value2', 'value3'),
-('uuid-2', 'value4', 'value5', 'value6');
+INSERT INTO table_name (uuid, column1, column2, column3)
+VALUES ('uuid-1', 'value1', 100, 'value3'),
+       ('uuid-2', 'value4', 200, 'value6') 
+   ON CONFLICT(column1) DO UPDATE SET
+    actual = true,
+    updated = NOW(),
+    column1 = excluded.column1,
+    column2 = excluded.column2,
+    column3 = excluded.column3;
 ```
 
 **Rollback File** (`rollback_[table_name].sql`):
 ```sql
 UPDATE table_name
 SET actual = false, updated = NOW()
-WHERE uuid IN (
-    'uuid-1',
-    'uuid-2'
+WHERE column1 IN (
+    'value1',
+    'value4'
 );
 ```
 
@@ -97,6 +106,8 @@ WHERE uuid IN (
     - Example: For `users` table → file must be named `users.xlsx`
 - First row must contain column headers
 - Supported data types: String, Numeric, Boolean, Date, Formulas
+- String values: Automatically trimmed (leading/trailing spaces removed)
+- Conflict field: Must exist as a column in the Excel file
 - File must be in `.xlsx` format
 - Place files in `src/main/resources/files/` directory
 
@@ -104,9 +115,10 @@ WHERE uuid IN (
 
 ### Environment Variables
 
-| Variable | Description | Required | Example |
-|----------|-------------|----------|---------|
-| `EXCEL_FILE_NAME` | Name of Excel file to process | Yes | `users.xlsx` |
+| Variable | Description | Required | Default | Example |
+|----------|-------------|----------|---------|---------|
+| `EXCEL_FILE_NAME` | Name of Excel file to process | Yes      | -       | `users.xlsx` |
+| `CONFLICT_FIELD` | Field for ON CONFLICT clause | No       | id       | `users.xlsx` |
 
 ### Application Properties
 
@@ -134,6 +146,7 @@ src/main/java/com/sql_generator/
 2. **Set environment variable** in `.env`:
    ```env
    EXCEL_FILE_NAME=products.xlsx
+   # CONFLICT_FIELD not set - uses default 'id'
    ```
 3. **Run application**:
    ```bash
